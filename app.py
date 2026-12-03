@@ -117,7 +117,7 @@ CATALOGO_BASE = [
     {'Producto': 'SULF DE MANGANESO', 'N_NO3': 0.0, 'N_NH4': 0.0, 'P2O5': 0.0, 'K2O': 0.0, 'CaO': 0.0, 'MgO': 0.0, 'S': 0.0, 'Fe': 0.0, 'Mn': 0.0, 'Zn': 0.0, 'B': 0.0, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
     {'Producto': 'SULF DE ZINC', 'N_NO3': 0.0, 'N_NH4': 0.0, 'P2O5': 0.0, 'K2O': 0.0, 'CaO': 0.0, 'MgO': 0.0, 'S': 13.7, 'Fe': 28.0, 'Mn': 0.0, 'Zn': 0.0, 'B': 0.0, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
     {'Producto': 'SULF DE COBRE', 'N_NO3': 0.0, 'N_NH4': 0.0, 'P2O5': 0.0, 'K2O': 0.0, 'CaO': 0.0, 'MgO': 0.0, 'S': 0.0, 'Fe': 0.0, 'Mn': 0.0, 'Zn': 0.0, 'B': 0.0, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
-    {'Producto': 'CALCINIT', 'N_NO3': 14.2, 'N_NH4': 1.2, 'P2O5': 0.0, 'K2O': 0.0, 'CaO': 26.0, 'MgO': 0.0, 'S': 0.0, 'Fe': 0.0, 'Mn': 0.0, 'Zn': 0.0, 'B': 0.0, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
+    {'Producto': 'CALCINIT', 'N_NO3': 14.4, 'N_NH4': 1.1, 'P2O5': 0.0, 'K2O': 0.0, 'CaO': 26.5, 'MgO': 0.0, 'S': 0.0, 'Fe': 0.0, 'Mn': 0.0, 'Zn': 0.0, 'B': 0.0, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
     {'Producto': 'MioQ Fe BEDIS', 'N_NO3': 0.0, 'N_NH4': 0.0, 'P2O5': 0.0, 'K2O': 0.0, 'CaO': 0.0, 'MgO': 0.0, 'S': 0.0, 'Fe': 13.0, 'Mn': 0.0, 'Zn': 0.0, 'B': 0.0, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
     {'Producto': 'MioQ Mn BEDIS', 'N_NO3': 0.0, 'N_NH4': 0.0, 'P2O5': 0.0, 'K2O': 0.0, 'CaO': 0.0, 'MgO': 0.0, 'S': 0.0, 'Fe': 0.0, 'Mn': 13.0, 'Zn': 0.0, 'B': 0.0, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
     {'Producto': 'MioQ Zn BEDIS', 'N_NO3': 0.0, 'N_NH4': 0.0, 'P2O5': 0.0, 'K2O': 0.0, 'CaO': 0.0, 'MgO': 0.0, 'S': 0.0, 'Fe': 0.0, 'Mn': 0.0, 'Zn': 15.0, 'B': 0.0, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
@@ -190,6 +190,11 @@ def cargar_catalogo():
         df = pd.DataFrame(CATALOGO_BASE)
         df.to_csv(CATALOGO_FILE, index=False)
     df = df.drop(columns=[c for c in ["Precio_kg"] if c in df.columns])
+    # Calcinit con la composición de etiqueta (15,5 % N; 26,5 % CaO)
+    m = (df["Producto"] == "CALCINIT") & (df["CaO"] == 26.0) & (df["N_NO3"] == 14.2)
+    if m.any():
+        df.loc[m, ["N_NO3", "N_NH4", "CaO"]] = [14.4, 1.1, 26.5]
+        df.to_csv(CATALOGO_FILE, index=False)
     for c in NUTRIENTES:
         if c not in df.columns:
             df[c] = 0.0
@@ -717,6 +722,7 @@ def _principal():
     st.markdown("### 4️⃣ Plan de la semana")
     tq_txt = pd.DataFrame()
     plan_df = pd.DataFrame()
+    plan = None
     k_modo = f"modo_plan_{etapa}"
     st.session_state.setdefault(k_modo, info.get("modo_plan", MODOS_PLAN[0]))
     modo_plan = st.radio("¿Cómo quieres aplicar?", MODOS_PLAN, key=k_modo,
@@ -841,52 +847,62 @@ def _principal():
         st.info("Cuando haya cantidades a aplicar, aquí verás cuántas ppm aportan.")
     else:
         with st.container(border=True):
-            k_ls = f"litros_sem_{etapa}"
-            st.session_state.setdefault(k_ls, float(info.get("litros_semana",
-                                                             info.get("litros_ferti", 5000.0) * fxs)))
-            litros_sem = st.number_input("💧 ¿Cuántos litros de agua con fertilizante aplicas en la SEMANA en todo el lote?",
-                                         min_value=1.0, step=500.0, format="%.0f", key=k_ls)
-            guardar_si_cambia(etapa, "litros_semana", float(litros_sem))
-            st.caption(f"= {num(litros_sem * 1000 / max(d['plantas'], 1) / 1000, 2)} litros por planta a la semana · "
-                       f"{num(litros_sem / fxs, 0)} litros en cada una de las {fxs} fertilizaciones")
+            k_cc = f"cc_riego_{etapa}"
+            st.session_state.setdefault(k_cc, int(info.get("cc_riego", 1200)))
+            cc = st.number_input("💧 ¿Cuánta agua recibe cada planta en cada riego con fertilizante? (cc)",
+                                 min_value=50, max_value=10000, step=100, key=k_cc,
+                                 help="Depende de la etapa. Ej: 1.200 cc = 1,2 litros por planta en cada riego")
+            guardar_si_cambia(etapa, "cc_riego", int(cc))
+            litros_riego = cc * d["plantas"] / 1000
+            litros_sem = litros_riego * fxs
+            st.caption(f"= **{num(litros_riego, 0)} litros** en cada riego para tus {num(d['plantas'], 0)} plantas · "
+                       f"{num(litros_sem, 0)} litros en la semana ({fxs} riegos)")
+            oxido = st.toggle("Ver P, K, Ca y Mg como óxido (P2O5, K2O, CaO, MgO)", key="ppm_oxido")
 
-        # gramos de cada nutriente (forma elemental) en la semana y en la etapa
+        formas = [(et, n, f) for et, n, f in PPM_FORMAS]
+        if oxido:
+            cambio = {"P2O5": "P2O5", "K2O": "K2O", "CaO": "CaO", "MgO": "MgO"}
+            formas = [(cambio[n], n, 1.0) if n in cambio else (et, n, f) for et, n, f in formas]
+
+        # gramos de cada nutriente en la semana -> por riego (promedio)
         kg_sem = {n: res[n].sum() * fac for n in NUTRIENTES}
         kg_sem["N_Total"] = kg_sem["N_NO3"] + kg_sem["N_NH4"]
         rq_sem_n = {"N_Total": req_sem["N_Total"],
                     "N_NO3": sol["N_NO3"] * fac * nivel / 100, "N_NH4": sol["N_NH4"] * fac * nivel / 100,
                     **{n: req_sem[n] for n in REQ_NUT[1:]}}
         filas = []
-        for et, n, f in PPM_FORMAS:
-            g_s = kg_sem[n] * f * 1000
-            if g_s <= 0 and n in MICROS and not micros:
+        for et, n, f in formas:
+            g_r = kg_sem[n] * f * 1000 / fxs          # gramos del nutriente en cada riego
+            if g_r <= 0 and n in MICROS and not micros:
                 continue
+            ppm_r = g_r * 1000 / litros_riego
             filas.append({"Nutriente": et,
-                          "Gramos en la semana": g_s,
-                          "ppm en la semana": g_s * 1000 / litros_sem,
-                          "ppm que necesita (semana)": rq_sem_n[n] * f * 1e6 / litros_sem,
-                          f"Gramos en las {sem} semanas": g_s * sem,
-                          f"ppm acumuladas en {sem} semanas": g_s * 1000 / litros_sem * sem})
+                          "ppm en cada riego": ppm_r,
+                          "ppm que necesita (cada riego)": rq_sem_n[n] * f * 1e6 / fxs / litros_riego,
+                          "Gramos por riego": g_r,
+                          "ppm acumuladas en la semana": ppm_r * fxs,
+                          f"ppm acumuladas en {sem} semanas": ppm_r * fxs * sem})
         ppm_nut_df = pd.DataFrame(filas)
-        st.markdown(f"**Por nutriente** — en la semana y en toda la etapa ({sem} semanas)")
+        st.markdown("**Por nutriente**")
         st.dataframe(ppm_nut_df.style.format({c: "{:,.1f}" for c in ppm_nut_df.columns if c != "Nutriente"}),
                      hide_index=True, width="stretch")
-        st.caption(f"ppm = miligramos por litro de agua. Si cada semana aplicas lo mismo, el agua lleva las mismas ppm "
-                   f"todas las semanas; las **ppm acumuladas** son la suma de las {sem} semanas. "
-                   "P, K, Ca y Mg van como elemento. NO3⁻ (ion) es el valor que se compara con el HORIBA.")
+        st.caption("ppm = gramos × 1.000 ÷ litros de agua del riego. Las **ppm acumuladas** suman todos los riegos "
+                   f"({fxs} por semana, {fxs * sem} en la etapa). NO3⁻ (ion) es el valor que se compara con el HORIBA."
+                   + (" En el plan por días, cada día lleva productos distintos: esto es el promedio; abajo ves cada día."
+                      if plan else ""))
 
         st.markdown("**Por fertilizante**")
-        vista_ppm = st.radio("Ver", ["Una semana", f"Las {sem} semanas"], horizontal=True, key=f"vista_ppm_{etapa}",
-                             label_visibility="collapsed")
-        mult = 1 if vista_ppm == "Una semana" else sem
+        vistas = ["Cada riego", "La semana", f"Las {sem} semanas"]
+        vista_ppm = st.radio("Ver", vistas, horizontal=True, key=f"vista_ppm_{etapa}", label_visibility="collapsed")
+        mult = {vistas[0]: 1, vistas[1]: fxs, vistas[2]: fxs * sem}[vista_ppm]
         filas_p = []
         for _, r in res.iterrows():
-            fila = {"Fertilizante": r["Producto"], "Gramos": r["Lote_semana_kg"] * 1000 * mult}
-            for et, n, f in PPM_FORMAS:
-                if et in ("N-NO3", "N-NH4", "NO3⁻ (como ion, HORIBA)"):
+            fila = {"Fertilizante": r["Producto"], "Gramos": r["Lote_semana_kg"] * 1000 / fxs * mult}
+            for et, n, f in formas:
+                if n in ("N_NO3", "N_NH4"):
                     continue
                 kg_n = (r["N_NO3"] + r["N_NH4"]) * fac if n == "N_Total" else r[n] * fac
-                fila[f"ppm {et}"] = kg_n * f * 1e6 / litros_sem * mult
+                fila[f"ppm {et}"] = kg_n * f * 1e6 / fxs / litros_riego * mult
             filas_p.append(fila)
         pp = pd.DataFrame(filas_p)
         pp = pp.loc[:, (pp != 0).any(axis=0)]
@@ -894,7 +910,28 @@ def _principal():
         pp = pd.concat([pp, pd.DataFrame([tot])], ignore_index=True)
         st.dataframe(pp.style.format({c: "{:,.1f}" for c in pp.columns if c != "Fertilizante"}),
                      hide_index=True, width="stretch")
-        st.caption("Gramos para todo el lote. " + ("ppm de una semana." if mult == 1 else f"ppm acumuladas en {sem} semanas."))
+        st.caption("Gramos para todo el lote. " + {1: "ppm de un riego (promedio).", fxs: "ppm acumuladas en la semana.",
+                                                    fxs * sem: f"ppm acumuladas en {sem} semanas."}[mult])
+
+        if plan:
+            with st.expander("📅 Ver ppm de cada día del plan"):
+                filas_d = []
+                for dia in plan:
+                    fila = {"Día": dia["dia"]}
+                    for et, n, f in formas:
+                        if n in ("N_NO3", "N_NH4") or (n in MICROS and not micros):
+                            continue
+                        g = 0.0
+                        for prod_, kg_ in dia["items"]:
+                            c_ = cat_i.loc[prod_]
+                            pct_ = (c_["N_NO3"] + c_["N_NH4"]) if n == "N_Total" else c_[n]
+                            g += kg_ * 1000 * pct_ / 100 * f
+                        fila[f"ppm {et}"] = g * 1000 / litros_riego
+                    filas_d.append(fila)
+                pdia = pd.DataFrame(filas_d)
+                pdia = pdia.loc[:, (pdia != 0).any(axis=0)]
+                st.dataframe(pdia.style.format({c: "{:,.1f}" for c in pdia.columns if c != "Día"}),
+                             hide_index=True, width="stretch")
 
 
     # ---------------- DESCARGA ----------------
