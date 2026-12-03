@@ -834,26 +834,68 @@ def _principal():
             tq_txt = tq
 
 
-    # ---------------- PPM (opcional) ----------------
-    with st.expander("💧 Ver ppm en el agua de riego (para comparar con el HORIBA)"):
-        k_l = f"litros_{etapa}"
-        st.session_state.setdefault(k_l, float(info.get("litros_ferti", 5000.0)))
-        litros = st.number_input("¿Cuántos litros de agua lleva una fertilización en todo el lote?",
-                                 min_value=1.0, step=100.0, format="%.0f", key=k_l)
-        guardar_si_cambia(etapa, "litros_ferti", float(litros))
-        if not res.empty:
-            n_apl = sem * fxs
-            kg_f = {n: res[n].sum() * d["area_ha"] / n_apl for n in NUTRIENTES}
-            kg_f["N_Total"] = kg_f["N_NO3"] + kg_f["N_NH4"]
-            rq_f = {"N_Total": (sol["N_NO3"] + sol["N_NH4"]) * d["area_ha"] / n_apl,
-                    **{n: sol[n] * d["area_ha"] / n_apl for n in NUTRIENTES}}
-            t_ppm = pd.DataFrame([{"Elemento": et, "ppm que pones": ppm_de(kg_f[n] * f, litros),
-                                   "ppm ideal (100%)": ppm_de(rq_f[n] * f, litros)} for et, n, f in PPM_FORMAS])
-            if nivel < 100:
-                t_ppm[f"ppm al {nivel}%"] = t_ppm["ppm ideal (100%)"] * nivel / 100
-            st.dataframe(t_ppm.style.format({c: "{:,.1f}" for c in t_ppm.columns if c != "Elemento"}),
-                         hide_index=True, width="stretch")
-            st.caption("ppm = miligramos por litro. NO3⁻ (ion) es el valor que se compara con el HORIBA.")
+    # ---------------- PASO 5: PPM ----------------
+    st.markdown("### 5️⃣ ppm que aportas")
+    ppm_nut_df = pd.DataFrame()
+    if res.empty:
+        st.info("Cuando haya cantidades a aplicar, aquí verás cuántas ppm aportan.")
+    else:
+        with st.container(border=True):
+            k_ls = f"litros_sem_{etapa}"
+            st.session_state.setdefault(k_ls, float(info.get("litros_semana",
+                                                             info.get("litros_ferti", 5000.0) * fxs)))
+            litros_sem = st.number_input("💧 ¿Cuántos litros de agua con fertilizante aplicas en la SEMANA en todo el lote?",
+                                         min_value=1.0, step=500.0, format="%.0f", key=k_ls)
+            guardar_si_cambia(etapa, "litros_semana", float(litros_sem))
+            st.caption(f"= {num(litros_sem * 1000 / max(d['plantas'], 1) / 1000, 2)} litros por planta a la semana · "
+                       f"{num(litros_sem / fxs, 0)} litros en cada una de las {fxs} fertilizaciones")
+
+        # gramos de cada nutriente (forma elemental) en la semana y en la etapa
+        kg_sem = {n: res[n].sum() * fac for n in NUTRIENTES}
+        kg_sem["N_Total"] = kg_sem["N_NO3"] + kg_sem["N_NH4"]
+        rq_sem_n = {"N_Total": req_sem["N_Total"],
+                    "N_NO3": sol["N_NO3"] * fac * nivel / 100, "N_NH4": sol["N_NH4"] * fac * nivel / 100,
+                    **{n: req_sem[n] for n in REQ_NUT[1:]}}
+        filas = []
+        for et, n, f in PPM_FORMAS:
+            g_s = kg_sem[n] * f * 1000
+            if g_s <= 0 and n in MICROS and not micros:
+                continue
+            filas.append({"Nutriente": et,
+                          "Gramos en la semana": g_s,
+                          "ppm en la semana": g_s * 1000 / litros_sem,
+                          "ppm que necesita (semana)": rq_sem_n[n] * f * 1e6 / litros_sem,
+                          f"Gramos en las {sem} semanas": g_s * sem,
+                          f"ppm acumuladas en {sem} semanas": g_s * 1000 / litros_sem * sem})
+        ppm_nut_df = pd.DataFrame(filas)
+        st.markdown(f"**Por nutriente** — en la semana y en toda la etapa ({sem} semanas)")
+        st.dataframe(ppm_nut_df.style.format({c: "{:,.1f}" for c in ppm_nut_df.columns if c != "Nutriente"}),
+                     hide_index=True, width="stretch")
+        st.caption(f"ppm = miligramos por litro de agua. Si cada semana aplicas lo mismo, el agua lleva las mismas ppm "
+                   f"todas las semanas; las **ppm acumuladas** son la suma de las {sem} semanas. "
+                   "P, K, Ca y Mg van como elemento. NO3⁻ (ion) es el valor que se compara con el HORIBA.")
+
+        st.markdown("**Por fertilizante**")
+        vista_ppm = st.radio("Ver", ["Una semana", f"Las {sem} semanas"], horizontal=True, key=f"vista_ppm_{etapa}",
+                             label_visibility="collapsed")
+        mult = 1 if vista_ppm == "Una semana" else sem
+        filas_p = []
+        for _, r in res.iterrows():
+            fila = {"Fertilizante": r["Producto"], "Gramos": r["Lote_semana_kg"] * 1000 * mult}
+            for et, n, f in PPM_FORMAS:
+                if et in ("N-NO3", "N-NH4", "NO3⁻ (como ion, HORIBA)"):
+                    continue
+                kg_n = (r["N_NO3"] + r["N_NH4"]) * fac if n == "N_Total" else r[n] * fac
+                fila[f"ppm {et}"] = kg_n * f * 1e6 / litros_sem * mult
+            filas_p.append(fila)
+        pp = pd.DataFrame(filas_p)
+        pp = pp.loc[:, (pp != 0).any(axis=0)]
+        tot = {"Fertilizante": "TOTAL", **{c: pp[c].sum() for c in pp.columns if c != "Fertilizante"}}
+        pp = pd.concat([pp, pd.DataFrame([tot])], ignore_index=True)
+        st.dataframe(pp.style.format({c: "{:,.1f}" for c in pp.columns if c != "Fertilizante"}),
+                     hide_index=True, width="stretch")
+        st.caption("Gramos para todo el lote. " + ("ppm de una semana." if mult == 1 else f"ppm acumuladas en {sem} semanas."))
+
 
     # ---------------- DESCARGA ----------------
     receta = res[["Producto", "Por_aplicacion_kg", "Lote_semana_kg", "G_planta_semana", "Cantidad_lote_kg"]].rename(columns={
@@ -875,6 +917,8 @@ def _principal():
         estado_df.to_excel(w, index=False, sheet_name="Nutrientes")
         if not plan_df.empty:
             plan_df.to_excel(w, index=False, sheet_name="Plan semanal")
+        if not ppm_nut_df.empty:
+            ppm_nut_df.to_excel(w, index=False, sheet_name="ppm")
     st.download_button("📥 Descargar la receta (Excel)", data=buf.getvalue(), type="primary", width="stretch",
                        file_name=f"receta_{etapa.split(' - ')[1].lower()}_{datetime.now():%Y%m%d}.xlsx")
 
