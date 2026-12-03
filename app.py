@@ -297,21 +297,46 @@ def calcular_dosis_automatica(productos, catalogo, req_semana, nutrientes_usar, 
         filas.append(fila); pesos.append(OPT_PESOS.get(n, 0.5)); metas.append(meta); aportado_fijo.append(ya)
     if not filas:
         return {**{p: 0.0 for p in productos}, **fijos}
-    A = np.array(filas, dtype=float); b = np.array(metas, dtype=float); w = np.array(pesos, dtype=float)
-    Aw = A / b[:, None] * w[:, None]   # error relativo ponderado
-    bw = w * (1 - np.array(aportado_fijo) / b)   # lo que falta después de los productos fijados
-    H = Aw.T @ Aw; g0 = Aw.T @ bw
-    x = np.zeros(len(productos))
-    diag = np.diag(H).copy()
-    for _ in range(iteraciones):          # descenso por coordenadas con x >= 0
-        cambio = 0.0
-        for j in range(len(x)):
-            if diag[j] <= 0:
-                continue
-            nuevo = max(0.0, x[j] - (H[j] @ x - g0[j]) / diag[j])
-            cambio = max(cambio, abs(nuevo - x[j])); x[j] = nuevo
-        if cambio < 1e-9:
+    A = np.array(filas, dtype=float); b = np.array(metas, dtype=float)
+    R = A / b[:, None]                              # aporte relativo (1 = 100 % del requerimiento)
+    t = 1 - np.array(aportado_fijo) / b             # lo que falta después de los productos fijados
+    activo = R.sum(axis=1) > 0                      # nutrientes que algún producto elegido puede aportar
+
+    def nnls(w, x0):
+        Aw = R * np.sqrt(w)[:, None]
+        bw = t * np.sqrt(w)
+        H = Aw.T @ Aw; g0 = Aw.T @ bw
+        x = x0.copy(); diag = np.diag(H).copy()
+        for _ in range(iteraciones):          # descenso por coordenadas con x >= 0
+            cambio = 0.0
+            for j in range(len(x)):
+                if diag[j] <= 0:
+                    continue
+                nuevo = max(0.0, x[j] - (H[j] @ x - g0[j]) / diag[j])
+                cambio = max(cambio, abs(nuevo - x[j])); x[j] = nuevo
+            if cambio < 1e-9:
+                break
+        return x
+
+    # Todos los nutrientes pesan igual. Luego se repondera (método de Lawson) para que
+    # NINGÚN nutriente quede muy lejos del 100 %: se minimiza el peor desvío.
+    w = np.ones(len(b))
+    x = nnls(w, np.zeros(len(productos)))
+    mejor_x, mejor_peor = x.copy(), np.inf
+    for _ in range(30):
+        e = np.abs(R @ x - t)
+        peor = e[activo].max() if activo.any() else 0.0
+        if peor < mejor_peor - 1e-6:
+            mejor_x, mejor_peor = x.copy(), peor
+        nuevo_w = w * (e + 1e-3)
+        nuevo_w[~activo] = 0.0
+        if nuevo_w.sum() <= 0:
             break
+        nuevo_w = nuevo_w / nuevo_w[activo].mean()
+        w = 0.5 * w + 0.5 * nuevo_w
+        w[~activo] = 1e-6
+        x = nnls(w, x)
+    x = mejor_x
     salida = {p: round(float(v), 3) for p, v in zip(productos, x)}
     salida.update({p: round(float(v), 3) for p, v in fijos.items()})
     return {p: salida.get(p, 0.0) for p in todos}
@@ -429,6 +454,86 @@ def contenido(cat_row, n):
 def dosis_auto_cache(productos, req_items, nutrientes, catalogo_df, fijos_items=()):
     return calcular_dosis_automatica(list(productos), catalogo_df, dict(req_items), list(nutrientes),
                                      fijos=dict(fijos_items))
+
+
+def pcts_mezcla(productos, catalogo_df, req, nut, fijos, iters=1500):
+    dos = calcular_dosis_automatica(list(productos), catalogo_df, req, list(nut), iteraciones=iters, fijos=fijos)
+    cat = catalogo_df.set_index("Producto")
+    out = {}
+    for n in nut:
+        if req.get(n, 0) <= 0:
+            continue
+        ap = sum(dos.get(q, 0.0) * contenido(cat.loc[q], n) / 100 for q in productos)
+        out[n] = ap / req[n] * 100
+    return out
+
+
+def peor_desvio(pc):
+    return max((abs(v - 100) for v in pc.values()), default=0.0)
+
+
+def puntaje(pc):
+    return sum(min(abs(v - 100), 150) ** 2 for v in pc.values())
+
+
+@st.cache_data(show_spinner=False)
+def buscar_cuadre(productos, req_items, nut, catalogo_df, fijos_items):
+    """Busca qué fertilizante agregar (1 o 2) o quitar para que todo quede cerca del 100 %."""
+    req, fijos, prods = dict(req_items), dict(fijos_items), list(productos)
+    base = pcts_mezcla(prods, catalogo_df, req, nut, fijos)
+    cat = catalogo_df.set_index("Producto")
+    deficit = [n for n, v in base.items() if v < 95]
+    cands = []
+    for q in catalogo_df["Producto"]:
+        if q in prods or "CLORURO" in q.upper():   # el cloruro no se sugiere en tomate (salinidad)
+            continue
+        fila = cat.loc[q]
+        if deficit and not any(contenido(fila, n) > 0 for n in deficit):
+            continue
+        if not any(contenido(fila, n) > 0 for n in nut):
+            continue
+        cands.append(q)
+    opciones = []
+    for q in cands:
+        pc = pcts_mezcla(prods + [q], catalogo_df, req, nut, fijos)
+        opciones.append((puntaje(pc), "agregar", [q], pc))
+    for q in prods:
+        if q in fijos or len(prods) < 2:
+            continue
+        resto = [x for x in prods if x != q]
+        pc = pcts_mezcla(resto, catalogo_df, req, nut, fijos)
+        opciones.append((puntaje(pc), "quitar", [q], pc))
+    if not opciones:
+        return {"base": base, "accion": None}
+    opciones.sort(key=lambda o: o[0])
+    mejor = opciones[0]
+    if mejor[1] == "agregar" and peor_desvio(mejor[3]) > 10:
+        # probar un segundo producto sobre los 5 mejores primeros
+        primeros = [o for o in opciones if o[1] == "agregar"][:5]
+        for _, _, (q1,), _ in primeros:
+            for q2 in cands:
+                if q2 == q1:
+                    continue
+                pc = pcts_mezcla(prods + [q1, q2], catalogo_df, req, nut, fijos)
+                if puntaje(pc) < mejor[0] * 0.8:
+                    mejor = (puntaje(pc), "agregar", [q1, q2], pc)
+    if mejor[0] >= puntaje(base) * 0.95:
+        return {"base": base, "accion": None}
+    return {"base": base, "accion": mejor[1], "productos": mejor[2], "pcts": mejor[3],
+            "ok": peor_desvio(mejor[3]) <= 10}
+
+
+def quitar_producto(key, prod):
+    st.session_state[key] = [x for x in st.session_state.get(key, []) if x != prod]
+
+
+def aplicar_cuadre(key, accion, prods):
+    if accion == "agregar":
+        for q in prods:
+            agregar_producto(key, q)
+    else:
+        for q in prods:
+            quitar_producto(key, q)
 
 
 def fijar_dosis(e, prod, key):
@@ -685,27 +790,21 @@ def _principal():
             lineas.append(f"{ico} **{NOMBRES[n]}** — {txt}" + (f" ({num(pcts[n], 0)}%)" if pcts[n] is not None else ""))
         st.markdown("  \n".join(lineas))
 
-    faltan = [n for n in nut_eval if pcts[n] is not None and pcts[n] < 75]
-    sobran = [n for n in nut_eval if pcts[n] is not None and pcts[n] > 125]
-    for n in faltan:
-        cands = catalogo[~catalogo["Producto"].isin(elegidos)].copy()
-        cands["cont"] = cands.apply(lambda r: contenido(r, n), axis=1)
-        if n != "CaO":   # sugerir primero productos sin calcio, para no complicar los tanques
-            cands["cont"] = cands["cont"] - cands["CaO"] * 0.01
-        top = cands[cands["cont"] > 0].sort_values("cont", ascending=False).head(3)["Producto"].tolist()
-        with st.container(border=True):
-            st.markdown(f"💡 **Le falta {NOMBRES[n].split(' (')[0].lower()}.** Agrega uno de estos:")
-            if top:
-                bcols = st.columns(len(top))
-                for bc, p in zip(bcols, top):
-                    bc.button(f"➕ {p}", key=f"add_{etapa}_{n}_{p}", on_click=agregar_producto, args=(k_sel, p),
-                              width="stretch")
-            else:
-                st.caption("No hay en el catálogo un producto que lo aporte.")
-    if sobran:
-        st.info("🔺 Se pasa de " + ", ".join(NOMBRES[n].split(" (")[0].lower() for n in sobran) +
-                ". Suele pasar cuando un fertilizante trae varios nutrientes juntos. Prueba quitando ese "
-                "fertilizante o cambiándolo por otro.")
+    fuera = [n for n in nut_eval if pcts[n] is not None and not 90 <= pcts[n] <= 110]
+    if fuera:
+        cat_sel = catalogo.set_index("Producto").loc[elegidos]
+        sin_fuente = [n for n in nut_eval if req_sem.get(n) and
+                      not any(contenido(cat_sel.loc[q], n) > 0 for q in elegidos)]
+        texto = ("ℹ️ **Esto es lo más cerca del 100 % que se puede llegar con los fertilizantes que elegiste.** "
+                 "Cada fertilizante trae varios nutrientes juntos (por ejemplo, el Calcinit da calcio pero también "
+                 "nitrógeno), así que al subir uno se mueve otro. La app reparte la diferencia para que ningún "
+                 "nutriente quede muy lejos.")
+        if sin_fuente:
+            texto += ("  \n❗ Ninguno de tus fertilizantes trae " +
+                      ", ".join(NOMBRES[n].split(" (")[0].lower() for n in sin_fuente) + ".")
+        if fijos:
+            texto += "  \n🔒 Tienes cantidades puestas por ti; si las sueltas, la app puede acercarse más."
+        st.info(texto)
 
     with st.expander("🔢 Ver el detalle en números"):
         det = pd.DataFrame({"Nutriente": [NOMBRES[n] for n in nut_eval],
