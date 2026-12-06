@@ -145,6 +145,7 @@ CATALOGO_BASE = [
     {'Producto': 'PEKACID', 'N_NO3': 0.0, 'N_NH4': 0.0, 'P2O5': 60.0, 'K2O': 20.0, 'CaO': 0.0, 'MgO': 0.0, 'S': 0.0, 'Fe': 0.0, 'Mn': 0.0, 'Zn': 0.0, 'B': 0.0, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
     {'Producto': 'NUTRIFEED MENORES', 'N_NO3': 0.0, 'N_NH4': 0.0, 'P2O5': 0.3, 'K2O': 0.0, 'CaO': 0.0, 'MgO': 13.2, 'S': 11.0, 'Fe': 1.0, 'Mn': 0.5, 'Zn': 0.04, 'B': 0.06, 'Cu': 0.04, 'Mo': 0.02, 'Co': 0.0},
     {'Producto': 'NUTRIFEED INICIO', 'N_NO3': 1.0, 'N_NH4': 11.0, 'P2O5': 30.0, 'K2O': 10.0, 'CaO': 0.0, 'MgO': 0.4, 'S': 8.0, 'Fe': 0.05, 'Mn': 0.08, 'Zn': 0.03, 'B': 0.05, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
+    {'Producto': 'ALCAPLANT NEW (CaO 35%)', 'N_NO3': 0.0, 'N_NH4': 0.0, 'P2O5': 0.0, 'K2O': 0.0, 'CaO': 35.0, 'MgO': 0.0, 'S': 0.0, 'Fe': 0.0, 'Mn': 0.0, 'Zn': 0.0, 'B': 0.0, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
 ]
 
 
@@ -190,6 +191,12 @@ def cargar_catalogo():
         df = pd.DataFrame(CATALOGO_BASE)
         df.to_csv(CATALOGO_FILE, index=False)
     df = df.drop(columns=[c for c in ["Precio_kg"] if c in df.columns])
+    # Productos agregados después de la primera versión del catálogo
+    nuevos = [{"Producto": "ALCAPLANT NEW (CaO 35%)", "CaO": 35.0}]
+    faltan_p = [n_ for n_ in nuevos if n_["Producto"] not in set(df["Producto"])]
+    if faltan_p:
+        df = pd.concat([df, pd.DataFrame(faltan_p)], ignore_index=True).fillna(0.0)
+        df.to_csv(CATALOGO_FILE, index=False)
     # Calcinit con la composición de etiqueta (15,5 % N; 26,5 % CaO)
     m = (df["Producto"] == "CALCINIT") & (df["CaO"] == 26.0) & (df["N_NO3"] == 14.2)
     if m.any():
@@ -363,7 +370,7 @@ def proponer_tanque(fila):
 
 # Conversión a forma elemental / iónica para expresar ppm (mg/L)
 PPM_FORMAS = [  # (etiqueta, nutriente del modelo, factor)
-    ("N total", "N_Total", 1.0), ("N-NO3", "N_NO3", 1.0), ("NO3⁻ (como ion, HORIBA)", "N_NO3", 4.427),
+    ("N total", "N_Total", 1.0), ("N-NO3", "N_NO3", 1.0), ("NO3⁻ (HORIBA)", "N_NO3", 4.427),
     ("N-NH4", "N_NH4", 1.0), ("P", "P2O5", 0.4364), ("K", "K2O", 0.8301), ("Ca", "CaO", 0.7147),
     ("Mg", "MgO", 0.6030), ("S", "S", 1.0), ("Fe", "Fe", 1.0), ("Mn", "Mn", 1.0), ("Zn", "Zn", 1.0),
     ("B", "B", 1.0), ("Cu", "Cu", 1.0), ("Mo", "Mo", 1.0)]
@@ -419,6 +426,11 @@ ICONO_ETAPA = {"Etapa 1 - Vegetativo": "🌱", "Etapa 2 - Desarrollo": "🌿", "
 def num(x, dec=2):
     """Número al estilo colombiano: 1.234,56"""
     return f"{x:,.{dec}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def co(dec=2):
+    """Formateador de tablas al estilo colombiano."""
+    return lambda v: "–" if v is None or pd.isna(v) else num(float(v), dec)
 
 
 def cantidad(kg, liquido=False):
@@ -813,8 +825,8 @@ def _principal():
                             "Recibe (kg/semana)": [aporte[n] for n in nut_eval],
                             "% del plan": [pcts[n] for n in nut_eval],
                             "% de lo ideal": [pcts_ideal[n] for n in nut_eval]})
-        st.dataframe(det.style.format({c: "{:,.3f}" for c in det.columns[1:4]} |
-                                      {"% del plan": "{:,.0f}%", "% de lo ideal": "{:,.0f}%"}, na_rep="-"),
+        st.dataframe(det.style.format({c: co(3) for c in det.columns[1:4]} |
+                                      {"% del plan": lambda v: "–" if pd.isna(v) else f"{num(v, 0)}%", "% de lo ideal": lambda v: "–" if pd.isna(v) else f"{num(v, 0)}%"}, na_rep="-"),
                      hide_index=True, width="stretch")
 
     # ---------------- PASO 4 ----------------
@@ -844,14 +856,28 @@ def _principal():
                        "en **un solo tanque** sin que se forme piedra.")
             filas_plan = []
             for dia in plan:
+                for prod_, kg_ in dia["items"]:
+                    filas_plan.append({"Día": dia["dia"], "Producto": prod_, "kg": round(kg_, 3)})
+            grupos = []   # días con exactamente la misma mezcla se muestran juntos
+            for dia in plan:
+                firma_d = (dia["tipo"], tuple((p_, round(k_, 3)) for p_, k_ in dia["items"]))
+                for g_ in grupos:
+                    if g_["firma"] == firma_d:
+                        g_["dias"].append(dia["dia"])
+                        break
+                else:
+                    grupos.append({"firma": firma_d, "dias": [dia["dia"]], "dia": dia})
+            for g_ in grupos:
+                dia = g_["dia"]
+                nombres = g_["dias"]
+                titulo = nombres[0] if len(nombres) == 1 else ", ".join(nombres[:-1]) + " y " + nombres[-1]
                 with st.container(border=True):
-                    st.markdown(f"#### 📅 {dia['dia']}  \n<span style='color:gray'>{TIPO_DIA[dia['tipo']]}</span>",
+                    st.markdown(f"#### {titulo}  \n<span style='color:gray'>{TIPO_DIA[dia['tipo']]}</span>",
                                 unsafe_allow_html=True)
-                    lineas = []
-                    for prod_, kg_ in dia["items"]:
-                        lineas.append(f"- **{cantidad(kg_, es_liquido(prod_))}** de {prod_}")
-                        filas_plan.append({"Día": dia["dia"], "Producto": prod_, "kg": round(kg_, 3)})
+                    lineas = [f"- **{cantidad(kg_, es_liquido(prod_))}** de {prod_}" for prod_, kg_ in dia["items"]]
                     st.markdown("\n".join(lineas))
+                    if len(nombres) > 1:
+                        st.caption(f"La misma mezcla cada uno de esos {len(nombres)} días.")
                     tot = sum(k for _, k in dia["items"])
                     conc = tot * 1000 / vol_dia
                     if conc > 250:
@@ -982,9 +1008,14 @@ def _principal():
                           "ppm acumuladas en la semana": ppm_r * fxs,
                           f"ppm acumuladas en {sem} semanas": ppm_r * fxs * sem})
         ppm_nut_df = pd.DataFrame(filas)
-        st.markdown("**Por nutriente**")
-        st.dataframe(ppm_nut_df.style.format({c: "{:,.1f}" for c in ppm_nut_df.columns if c != "Nutriente"}),
+        st.markdown("**Por nutriente** (en cada riego)")
+        vista_n = ppm_nut_df[["Nutriente", "ppm en cada riego", "ppm que necesita (cada riego)"]].rename(
+            columns={"ppm en cada riego": "Pones", "ppm que necesita (cada riego)": "Necesita"})
+        st.dataframe(vista_n.style.format({c: co(1) for c in ["Pones", "Necesita"]}),
                      hide_index=True, width="stretch")
+        with st.expander("Ver gramos por riego y ppm acumuladas (semana y etapa)"):
+            st.dataframe(ppm_nut_df.drop(columns=["ppm en cada riego", "ppm que necesita (cada riego)"]).style.format(
+                {c: co(1) for c in ppm_nut_df.columns if c != "Nutriente"}), hide_index=True, width="stretch")
         st.caption("ppm = gramos × 1.000 ÷ litros de agua del riego. Las **ppm acumuladas** suman todos los riegos "
                    f"({fxs} por semana, {fxs * sem} en la etapa). NO3⁻ (ion) es el valor que se compara con el HORIBA."
                    + (" En el plan por días, cada día lleva productos distintos: esto es el promedio; abajo ves cada día."
@@ -1007,7 +1038,7 @@ def _principal():
         pp = pp.loc[:, (pp != 0).any(axis=0)]
         tot = {"Fertilizante": "TOTAL", **{c: pp[c].sum() for c in pp.columns if c != "Fertilizante"}}
         pp = pd.concat([pp, pd.DataFrame([tot])], ignore_index=True)
-        st.dataframe(pp.style.format({c: "{:,.1f}" for c in pp.columns if c != "Fertilizante"}),
+        st.dataframe(pp.style.format({c: co(1) for c in pp.columns if c != "Fertilizante"}),
                      hide_index=True, width="stretch")
         st.caption("Gramos para todo el lote. " + {1: "ppm de un riego (promedio).", fxs: "ppm acumuladas en la semana.",
                                                     fxs * sem: f"ppm acumuladas en {sem} semanas."}[mult])
@@ -1029,7 +1060,7 @@ def _principal():
                     filas_d.append(fila)
                 pdia = pd.DataFrame(filas_d)
                 pdia = pdia.loc[:, (pdia != 0).any(axis=0)]
-                st.dataframe(pdia.style.format({c: "{:,.1f}" for c in pdia.columns if c != "Día"}),
+                st.dataframe(pdia.style.format({c: co(1) for c in pdia.columns if c != "Día"}),
                              hide_index=True, width="stretch")
 
 
@@ -1087,17 +1118,30 @@ with tab_res:
     df_resumen = pd.DataFrame(resumen)
     k1, k2, k3 = st.columns(3)
     k1.metric("Semanas de fertilización", f"{df_resumen['Semanas'].sum()}")
-    k2.metric("Plantas del lote", f"{d['plantas']:,}")
-    k3.metric("Total fertilizantes del lote (kg)", f"{df_resumen['Total kg lote'].sum():,.2f}")
-    st.dataframe(df_resumen.style.format({"g/planta por semana": "{:,.2f}",
-                                          "Total kg lote": "{:,.2f}", "Lote kg/semana": "{:,.3f}",
-                                          "Lote kg por fertilización": "{:,.3f}"}),
+    k2.metric("Plantas del lote", num(d["plantas"], 0))
+    k3.metric("Total fertilizantes del lote (kg)", num(df_resumen["Total kg lote"].sum(), 2))
+    st.dataframe(df_resumen.style.format({"g/planta por semana": co(2),
+                                          "Total kg lote": co(2), "Lote kg/semana": co(3),
+                                          "Lote kg por fertilización": co(3)}),
                  hide_index=True, width="stretch")
 
     st.subheader("Cumplimiento por etapa (%)")
     df_ap = pd.concat(aportes_ciclo)
-    piv = df_ap.pivot_table(index="Nutriente", columns="Etapa", values="Cumplimiento_%", sort=False)
-    st.dataframe(piv.style.format("{:,.0f}%", na_rep="-").map(color_cumpl), width="stretch")
+    piv = df_ap.pivot_table(index="Nutriente", columns="Etapa", values="Cumplimiento_%", sort=False, dropna=False)
+    sin_conf = [e for e in ETAPAS if df_dosis[(df_dosis["Etapa"] == e) & (df_dosis["Dosis_lote_semana"] > 0)].empty]
+    for e in sin_conf:
+        if e in piv.columns:
+            piv[e] = float("nan")
+    piv = piv[(piv.fillna(0) > 0).any(axis=1)]   # quita nutrientes que nadie aporta (ej. micros apagados)
+    if sin_conf:
+        st.caption("Sin fertilizantes elegidos todavía: " + ", ".join(sin_conf) + " (se muestran con –).")
+    if piv.empty:
+        st.info("Todavía no has elegido fertilizantes en ninguna etapa.")
+    else:
+        piv = piv.astype(float)
+        piv_txt = piv.map(lambda v: "–" if pd.isna(v) else f"{num(v, 0)}%")
+        st.dataframe(piv_txt.style.apply(lambda col: [color_cumpl(piv.at[i, col.name]) for i in col.index]),
+                     width="stretch")
 
     st.subheader("Productos necesarios (todo el ciclo)")
     df_det = pd.concat(detalle) if detalle else pd.DataFrame()
@@ -1105,7 +1149,8 @@ with tab_res:
         cot = df_det.groupby("Producto", as_index=False).agg(
             Kg_lote=("Cantidad_lote_kg", "sum")).sort_values("Kg_lote", ascending=False)
         cot["g_por_planta_ciclo"] = cot["Kg_lote"] * 1000 / d["plantas"]
-        st.dataframe(cot.style.format({"Kg_lote": "{:,.2f}", "g_por_planta_ciclo": "{:,.2f}"}),
+        cot = cot.rename(columns={"Kg_lote": "kg para todo el lote", "g_por_planta_ciclo": "g por planta en el ciclo"})
+        st.dataframe(cot.style.format({"kg para todo el lote": co(2), "g por planta en el ciclo": co(2)}),
                      hide_index=True, width="stretch")
 
         output = io.BytesIO()
@@ -1196,7 +1241,7 @@ with tab_adv:
                                "kg/ha-ciclo": [req[n] for n in REQ_NUT],
                                "kg en el lote": [req[n] * d["area_ha"] for n in REQ_NUT],
                                "g por planta-ciclo": [req[n] * d["area_ha"] * 1000 / d["plantas"] for n in REQ_NUT]})
-        st.dataframe(df_req.style.format({"kg/ha-ciclo": "{:,.3f}", "kg en el lote": "{:,.3f}", "g por planta-ciclo": "{:,.3f}"}),
+        st.dataframe(df_req.style.format({"kg/ha-ciclo": co(3), "kg en el lote": co(3), "g por planta-ciclo": co(3)}),
                      hide_index=True, width="stretch")
     with sub_etp:
         st.header("Distribución del requerimiento por etapa fenológica")
@@ -1238,7 +1283,7 @@ with tab_adv:
             fila.update({ETIQUETA.get(n, n): r[n] * a for n in NUTRIENTES})
             filas.append(fila)
         df_req_et = pd.DataFrame(filas)
-        st.dataframe(df_req_et.style.format({c: "{:,.3f}" for c in df_req_et.columns if c != "Etapa"}),
+        st.dataframe(df_req_et.style.format({c: co(3) for c in df_req_et.columns if c != "Etapa"}),
                      hide_index=True, width="stretch")
         df_plot = df_req_et.melt(id_vars="Etapa", value_vars=["N Total", "P2O5", "K2O", "CaO", "MgO", "S Total"],
                                  var_name="Nutriente", value_name="kg lote")
