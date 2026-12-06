@@ -146,6 +146,7 @@ CATALOGO_BASE = [
     {'Producto': 'NUTRIFEED MENORES', 'N_NO3': 0.0, 'N_NH4': 0.0, 'P2O5': 0.3, 'K2O': 0.0, 'CaO': 0.0, 'MgO': 13.2, 'S': 11.0, 'Fe': 1.0, 'Mn': 0.5, 'Zn': 0.04, 'B': 0.06, 'Cu': 0.04, 'Mo': 0.02, 'Co': 0.0},
     {'Producto': 'NUTRIFEED INICIO', 'N_NO3': 1.0, 'N_NH4': 11.0, 'P2O5': 30.0, 'K2O': 10.0, 'CaO': 0.0, 'MgO': 0.4, 'S': 8.0, 'Fe': 0.05, 'Mn': 0.08, 'Zn': 0.03, 'B': 0.05, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
     {'Producto': 'ALCAPLANT NEW (CaO 35%)', 'N_NO3': 0.0, 'N_NH4': 0.0, 'P2O5': 0.0, 'K2O': 0.0, 'CaO': 35.0, 'MgO': 0.0, 'S': 0.0, 'Fe': 0.0, 'Mn': 0.0, 'Zn': 0.0, 'B': 0.0, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
+    {'Producto': 'ALCAPLANT NEW LÍQUIDO EN LITROS (CaO 51% p/v)', 'N_NO3': 0.0, 'N_NH4': 0.0, 'P2O5': 0.0, 'K2O': 0.0, 'CaO': 51.0, 'MgO': 0.0, 'S': 0.0, 'Fe': 0.0, 'Mn': 0.0, 'Zn': 0.0, 'B': 0.0, 'Cu': 0.0, 'Mo': 0.0, 'Co': 0.0},
 ]
 
 
@@ -192,7 +193,8 @@ def cargar_catalogo():
         df.to_csv(CATALOGO_FILE, index=False)
     df = df.drop(columns=[c for c in ["Precio_kg"] if c in df.columns])
     # Productos agregados después de la primera versión del catálogo
-    nuevos = [{"Producto": "ALCAPLANT NEW (CaO 35%)", "CaO": 35.0}]
+    nuevos = [{"Producto": "ALCAPLANT NEW (CaO 35%)", "CaO": 35.0},
+              {"Producto": "ALCAPLANT NEW LÍQUIDO EN LITROS (CaO 51% p/v)", "CaO": 51.0}]
     faltan_p = [n_ for n_ in nuevos if n_["Producto"] not in set(df["Producto"])]
     if faltan_p:
         df = pd.concat([df, pd.DataFrame(faltan_p)], ignore_index=True).fillna(0.0)
